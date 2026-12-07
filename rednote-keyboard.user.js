@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RedNote Keyboard Friendly (小红书键盘增强)
 // @namespace    https://github.com/lsj5031/rednote-keyboard
-// @version      0.5.4
+// @version      0.5.5
 // @description  Automatic visible home-feed keys open notes in background tabs. Note-detail lightbox, image navigation, responsive text scrolling and keyboard actions.
 // @author       lsj5031
 // @homepageURL  https://github.com/lsj5031/rednote-keyboard
@@ -156,7 +156,27 @@
     'width:100vw!important;height:100vh!important;height:100dvh!important;' +
     'max-width:none!important;max-height:none!important;border-radius:0!important}' +
     '.note-detail-mask:has(#noteContainer),.outer-link-container:has(#noteContainer){' +
-    'background:#fff!important;padding:0!important;overflow:hidden!important}';
+    'background:#fff!important;padding:0!important;overflow:hidden!important}' +
+    // Desktop only: the site sizes .media-container to a fixed px (60% of its
+    // mount-time 852px card) and keeps that inline width when the card grows to
+    // the viewport, so the note's image/video ends up a small column beside a
+    // large empty text area. On a desktop-width window give the media most of
+    // the width and the card's full height, and let the text column take the
+    // rest. Below this breakpoint the stacked/mobile layout is untouched.
+    '@media (min-width:1280px){' +
+    '#noteContainer{display:flex!important;flex-direction:row!important;' +
+    'align-items:stretch!important}' +
+    '#noteContainer .media-container{flex:0 0 66%!important;width:66%!important;' +
+    'max-width:66%!important;height:100%!important;max-height:none!important}' +
+    '#noteContainer .media-container .xhs-slider-container,' +
+    '#noteContainer .media-container .swiper,' +
+    '#noteContainer .media-container .swiper-wrapper,' +
+    '#noteContainer .media-container .swiper-slide,' +
+    '#noteContainer .media-container .img-container{' +
+    'height:100%!important;max-height:none!important}' +
+    '#noteContainer .interaction-container{flex:1 1 0!important;width:auto!important;' +
+    'min-width:0!important;max-width:none!important;height:100%!important}' +
+    '}';
 
   function ensureFullBleedNote() {
     if (document.getElementById('rnk-note-fullbleed')) return;
@@ -169,8 +189,9 @@
 
   // Swiper measures its container when it initialises, so a note that was
   // already open before this script ran keeps the old 852px measurement and
-  // renders its slides into a narrower box. Re-measure whenever the card
-  // appears or changes size (viewport resize, stacked mode switch).
+  // renders its slides into a narrower box. Re-measure whenever the card or
+  // the media column appears or changes size (viewport resize, stacked/window
+  // mode switch, the desktop media rule above).
   let noteCard = null;
   let noteSize = '';
   function remeasureNote() {
@@ -188,6 +209,19 @@
         remeasureNote();
       })
     : null;
+  // Desktop widens the media column without changing the card's size, so a
+  // window resize that crosses the breakpoint would otherwise leave Swiper on
+  // its old slide width. Watch the media column itself as well.
+  let noteMedia = null;
+  let noteMediaWidth = 0;
+  const noteMediaResize = typeof ResizeObserver === 'function'
+    ? new ResizeObserver((entries) => {
+        const width = Math.round(entries[entries.length - 1].contentRect.width);
+        if (width === noteMediaWidth) return;
+        noteMediaWidth = width;
+        remeasureNote();
+      })
+    : null;
 
   function syncNoteLayout() {
     const card = isNoteDetail()
@@ -195,11 +229,15 @@
       : null;
     if (card === noteCard) return;
     if (noteCard && noteResize) noteResize.unobserve(noteCard);
+    if (noteMedia && noteMediaResize) noteMediaResize.unobserve(noteMedia);
     noteCard = card;
     noteSize = '';
+    noteMediaWidth = 0;
+    noteMedia = card && card.querySelector ? card.querySelector('.media-container') : null;
     if (!card) return;
     if (noteResize) noteResize.observe(card);
-    else remeasureNote();
+    if (noteMedia && noteMediaResize) noteMediaResize.observe(noteMedia);
+    if (!noteResize) remeasureNote();
   }
 
   /* ------------------------------------------------------------------ *

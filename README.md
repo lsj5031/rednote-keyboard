@@ -108,6 +108,12 @@ Before the 0.5.0 grant change, the DOM hooks and behavior were audited and exerc
 
 ## Changelog
 
+### 0.5.5
+
+- Changed: on the note detail page in desktop view the image or video is now the dominant element. The media column takes 66% of the card and the viewport's full height, instead of keeping the 852px card's inline width beside a wide empty text area; the note text and comments keep the remaining third. The desktop breakpoint is 1280px, and the media keeps its aspect ratio, capped by the window height rather than letterboxed small.
+- Changed: the carousel is also re-measured when the media column changes width, so slide sizes follow the wider column when the window crosses the breakpoint.
+- Unchanged: narrow and mobile layouts below 1280px render exactly as before.
+
 ### 0.5.4
 
 - Added: the note detail is rendered full-bleed like a page of its own. The frontend now shows a note as a rounded 852×650 modal over a dimmed feed; an injected stylesheet makes the backdrop opaque and the card fill the viewport, with square corners and the site's inline offset transform neutralised. Applied before the note mounts, and both the wide and the stacked layout follow the window.
