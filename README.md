@@ -1,6 +1,6 @@
 # RedNote Keyboard Friendly (小红书键盘增强)
 
-Keyboard shortcuts for **rednote.com / xiaohongshu.com**. Visible home-feed cards automatically show single-key badges for opening notes in background tabs. On note detail pages, each note opens in a full-screen lightbox by default, with image navigation, responsive text scrolling, one-key like/collect/comment, `/` for search, and `?` for help. Auto-dismisses note-page nag modals.
+Keyboard shortcuts for **rednote.com / xiaohongshu.com**. Visible home-feed cards automatically show single-key badges for opening notes in background tabs. On note detail pages the note is rendered full-bleed like a page of its own (the site now shows it as a modal over the feed) and opens in a full-screen lightbox by default, with image navigation, responsive text scrolling, one-key like/collect/comment, `/` for search, and `?` for help. Auto-dismisses note-page nag modals.
 
 Home keys only navigate, never like, comment, or follow. Note actions remain gated to detail URLs (`/explore/<id>`, `/discovery/item/<id>`, `/note/<id>`). Search and profile pages have no shortcuts or badges.
 
@@ -47,8 +47,10 @@ The following shortcuts only apply on note detail pages; typing in an input is a
 | `Ctrl` / `⌘` + `Enter` | Send comment |
 | `F` | Follow / unfollow the author |
 | `/` | Focus search |
-| `Esc` | Close overlay / blur focused input |
+| `Esc` | Close the top-most layer only: the lightbox or help overlay, else blur a focused input, else the note modal. With the lightbox open, the site's own note modal underneath it stays open |
 | `?` | Toggle the help overlay |
+
+The note no longer has a page of its own: the frontend opens it as a rounded 852×650 modal over a dimmed feed. The script restyles that modal into a full-bleed page — an opaque white backdrop instead of the dimmed feed, a viewport-sized card with square corners instead of the centred card, and the site's inline offset transform neutralised. The wide (image + text) and stacked (narrow window) layouts both follow the window. The override is a stylesheet, so it survives client-side navigation and re-renders, and the carousel is re-measured when the card appears or changes size.
 
 ### Inside the lightbox (`E`)
 
@@ -80,7 +82,7 @@ node tests/feed-harness.mjs
 git diff --check
 ```
 
-The existing note harness covers responsive scrolling and lightbox/image regressions. It now models a sandbox DOM without `.swiper`, exposing the instance only through `unsafeWindow.document`. The feed harness exercises the real handler with a simulated DOM and `GM_openInTab`, including stale assignments, visibility, typing guards, exhaustion, SPA transitions and busy mutations.
+The existing note harness covers responsive scrolling, layered `Esc`, the full-bleed stylesheet and its carousel re-measure, and lightbox/image regressions. It now models a sandbox DOM without `.swiper`, exposing the instance only through `unsafeWindow.document`. The feed harness exercises the real handler with a simulated DOM and `GM_openInTab`, including stale assignments, visibility, typing guards, exhaustion, SPA transitions and busy mutations.
 
 Optional Chromium paging fixtures use existing local installations, without installing dependencies or contacting Rednote:
 
@@ -105,6 +107,16 @@ Before the 0.5.0 grant change, the DOM hooks and behavior were audited and exerc
 - Bilingual button matching: `Send`/`发送`, `Got it`/`知道了`/`我知道了`
 
 ## Changelog
+
+### 0.5.4
+
+- Added: the note detail is rendered full-bleed like a page of its own. The frontend now shows a note as a rounded 852×650 modal over a dimmed feed; an injected stylesheet makes the backdrop opaque and the card fill the viewport, with square corners and the site's inline offset transform neutralised. Applied before the note mounts, and both the wide and the stacked layout follow the window.
+- Added: the carousel is re-measured when the note card appears or changes size, so a note that initialised before the stylesheet (one already open when the script starts) gets correct slide sizes.
+
+### 0.5.3
+
+- Fixed: `Esc` closes only the top-most layer. The frontend now renders a note as a modal over the feed and closes it from its own `keydown` listener on `document` — registered before this script, and it ignores `preventDefault`. A document-capture `stopPropagation()` cannot outrank a listener on the same node, so one `Esc` dismissed our lightbox **and** the note modal underneath it. While the lightbox or help overlay is on top, `Esc` is now taken on `window` capture (earlier in the event path) and the page never sees it. With our overlays closed, `Esc` still reaches the page, so the note modal closes normally.
+- Added: keymap-harness coverage for layered `Esc` — the lightbox closes, a simulated site `document` listener never runs, and `Esc` passes through again once our overlay is closed.
 
 ### 0.5.2
 

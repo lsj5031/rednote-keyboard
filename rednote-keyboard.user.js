@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RedNote Keyboard Friendly (小红书键盘增强)
 // @namespace    https://github.com/lsj5031/rednote-keyboard
-// @version      0.5.2
+// @version      0.5.4
 // @description  Automatic visible home-feed keys open notes in background tabs. Note-detail lightbox, image navigation, responsive text scrolling and keyboard actions.
 // @author       lsj5031
 // @homepageURL  https://github.com/lsj5031/rednote-keyboard
@@ -129,6 +129,78 @@
       el.getAttribute('contenteditable') === 'true'
     );
   };
+
+  // A handled key must not also reach the page: cancel it and keep it from
+  // bubbling to the site's own handlers. stopImmediatePropagation additionally
+  // silences listeners registered on the same node after this one; it cannot
+  // outrank the site's keydown listeners on document, which were registered
+  // before this script — Esc is taken earlier for that reason (see the
+  // layered-Esc guard just above the keydown listener).
+  const consume = (e) => {
+    e.preventDefault();
+    e.stopPropagation(); // keep the page's own handlers from double-firing
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Full-bleed note detail
+   * The note is a modal over the feed now: a full-viewport mask
+   * (.note-detail-mask, .outer-link-container on some entries) holding a
+   * rounded 852x650 card that the site centres with an inline transform.
+   * Render it like its own page instead: opaque backdrop, a viewport-sized
+   * card, square corners. A stylesheet (not inline styles) survives the
+   * site's re-renders, and !important beats the inline transform.
+   * ------------------------------------------------------------------ */
+  const NOTE_FULL_BLEED_CSS =
+    '#noteContainer{transform:none!important;margin:0!important;' +
+    'width:100vw!important;height:100vh!important;height:100dvh!important;' +
+    'max-width:none!important;max-height:none!important;border-radius:0!important}' +
+    '.note-detail-mask:has(#noteContainer),.outer-link-container:has(#noteContainer){' +
+    'background:#fff!important;padding:0!important;overflow:hidden!important}';
+
+  function ensureFullBleedNote() {
+    if (document.getElementById('rnk-note-fullbleed')) return;
+    const style = document.createElement('style');
+    style.id = 'rnk-note-fullbleed';
+    style.textContent = NOTE_FULL_BLEED_CSS;
+    (document.head || document.body).appendChild(style);
+  }
+  ensureFullBleedNote(); // in place before the next note mounts
+
+  // Swiper measures its container when it initialises, so a note that was
+  // already open before this script ran keeps the old 852px measurement and
+  // renders its slides into a narrower box. Re-measure whenever the card
+  // appears or changes size (viewport resize, stacked mode switch).
+  let noteCard = null;
+  let noteSize = '';
+  function remeasureNote() {
+    const sw = swiper();
+    if (sw && typeof sw.update === 'function') {
+      try { sw.update(); } catch (_) {}
+    }
+  }
+  const noteResize = typeof ResizeObserver === 'function'
+    ? new ResizeObserver((entries) => {
+        const box = entries[entries.length - 1].contentRect;
+        const size = `${Math.round(box.width)}x${Math.round(box.height)}`;
+        if (size === noteSize) return;
+        noteSize = size;
+        remeasureNote();
+      })
+    : null;
+
+  function syncNoteLayout() {
+    const card = isNoteDetail()
+      ? document.querySelector('#noteContainer, .note-container')
+      : null;
+    if (card === noteCard) return;
+    if (noteCard && noteResize) noteResize.unobserve(noteCard);
+    noteCard = card;
+    noteSize = '';
+    if (!card) return;
+    if (noteResize) noteResize.observe(card);
+    else remeasureNote();
+  }
 
   /* ------------------------------------------------------------------ *
    * Home feed: disposable viewport assignments, never permanent note keys.
@@ -272,8 +344,7 @@
     try {
       GM_openInTab(entry.url, { active: false });
     } catch (_) { return; }
-    e.preventDefault();
-    e.stopPropagation();
+    consume(e);
     entry.badge.style.background = '#237647';
     setTimeout(() => { entry.badge.style.background = '#202020'; }, 450);
   }
@@ -841,7 +912,7 @@
     ['Ctrl / ⌘ + Enter', '发送评论'],
     ['F', '关注 / 取消关注作者'],
     ['/', '聚焦搜索框'],
-    ['Esc', '关闭弹窗 / 取消输入聚焦'],
+    ['Esc', '仅关闭最上层：放大视图 / 帮助 / 取消输入聚焦，最后才是笔记弹窗'],
     ['?', '显示 / 隐藏本帮助'],
   ];
   const LIGHTBOX_SHORTCUTS = [
@@ -910,6 +981,7 @@
   function onPageMutation() {
     dismissAlertsThrottled();
     syncDefaultLightbox();
+    syncNoteLayout();
   }
   new MutationObserver(onPageMutation).observe(document.body, {
     childList: true,
@@ -918,10 +990,35 @@
   setInterval(dismissAlerts, 5000);
   dismissAlerts();
   syncDefaultLightbox();
+  syncNoteLayout();
 
   /* ------------------------------------------------------------------ *
    * Keyboard handling
    * ------------------------------------------------------------------ */
+  // Layered Esc: the note detail is now a modal over the feed, and the site
+  // closes it from its own keydown listener on document. That listener was
+  // registered before this script and ignores defaultPrevented — and a
+  // document-capture stopPropagation() cannot stop a listener on the same node
+  // in the same phase. So one Esc used to dismiss our lightbox AND the note
+  // modal underneath it. While one of OUR overlays is the top layer, take Esc
+  // on window capture (earlier in the path) so the page never sees it.
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      // Modifier combos stay with the browser, exactly as in the handler below.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // Nothing of ours on top: the page may close its own note modal normally.
+      if (!lb && !helpVisible) return;
+      consume(e);
+      lbPendingG = 0;
+      // The lightbox is the top layer; the help overlay only when it is alone.
+      if (!lb && helpVisible) toggleHelp();
+      else closeLightbox();
+    },
+    true
+  );
+
   document.addEventListener(
     'keydown',
     (e) => {
@@ -947,14 +1044,12 @@
           if (!lb && !helpVisible && dialogs.some((dialog) =>
             controls.some((el) => el?.closest?.('button') &&
               dialog.contains(el)))) return;
-          e.preventDefault();
-          e.stopPropagation();
+          consume(e);
           return;
         }
 
         const target = document.scrollingElement;
-        e.preventDefault();
-        e.stopPropagation();
+        consume(e);
         if (target && !e.repeat) {
           target.scrollBy({
             top: (e.shiftKey ? -1 : 1) * window.innerHeight,
@@ -987,10 +1082,7 @@
       )
         return;
 
-      const handled = () => {
-        e.preventDefault();
-        e.stopPropagation(); // keep the page's own handlers from double-firing
-      };
+      const handled = () => consume(e);
 
       // Lightbox takes priority when open
       if (lb) {

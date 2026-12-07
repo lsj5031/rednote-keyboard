@@ -82,6 +82,10 @@ const fakeSwiper = {
     this.slideTos.push(n);
     this.realIndex = n;
   },
+  updateCalls: 0,
+  update() {
+    this.updateCalls++;
+  },
 };
 function makeEl(tag = 'div') {
   const el = {
@@ -117,7 +121,11 @@ function makeEl(tag = 'div') {
   return el;
 }
 
+// Capture order modelled here: our window guard, then the page's own document
+// listeners (registered before this script), then our document handler.
+let windowKeydown = null;
 let keydownHandler = null;
+const siteKeydown = []; // the page's own keydown listeners (document, capture)
 globalThis.document = {
   body: makeEl('body'),
   activeElement: { tagName: 'BODY', blur() {} },
@@ -146,7 +154,12 @@ globalThis.document.body.appendChild = function (c) {
 globalThis.window = {
   innerHeight: 800,
   matchMedia: () => ({ matches: false }),
-  addEventListener() {},
+  // The layered-Esc guard must live here: window capture runs before the
+  // page's own document listeners, which a document-capture stopPropagation()
+  // cannot outrank.
+  addEventListener(type, fn) {
+    if (type === 'keydown') windowKeydown = fn;
+  },
 };
 globalThis.unsafeWindow = {
   document: {
@@ -172,8 +185,8 @@ check('metadata has an explicit update URL', src.includes(`// @updateURL    ${ra
 check('metadata has an explicit download URL', src.includes(`// @downloadURL  ${rawScriptUrl}`));
 vm.runInThisContext(src, { filename: 'rednote-keyboard.user.js' });
 
-const press = (key, opts = {}) =>
-  keydownHandler({
+const dispatch = (key, opts = {}) => {
+  const ev = {
     key,
     repeat: false,
     ctrlKey: false,
@@ -181,10 +194,22 @@ const press = (key, opts = {}) =>
     altKey: false,
     isComposing: false,
     keyCode: 0,
-    preventDefault() {},
-    stopPropagation() {},
+    defaultPrevented: false,
+    stopped: false,
+    immediateStopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.stopped = true; },
+    stopImmediatePropagation() { this.stopped = true; this.immediateStopped = true; },
     ...opts,
-  });
+  };
+  if (windowKeydown) windowKeydown(ev);
+  if (!ev.immediateStopped) {
+    for (const fn of siteKeydown) fn(ev);
+    keydownHandler(ev);
+  }
+  return ev;
+};
+const press = (key, opts = {}) => dispatch(key, opts);
 const zoomLabel = () =>
   [...created].reverse().find((el) => /^\d+%$/.test(el.textContent || ''));
 const mediaEl = () =>
@@ -594,6 +619,76 @@ await new Promise((r) => setTimeout(r, 300));
 check(
   'the next note opens in the lightbox by default',
   created.filter((el) => el.tagName === 'IMG').length === imgsBeforeMutation + 1
+);
+
+// ---- layered Esc: our overlay closes, the site's note modal stays ---------
+// The frontend now renders the note detail as a modal over the feed, and the
+// page closes that modal from its own keydown listener on document (capture),
+// registered before this script. It ignores defaultPrevented, and
+// stopPropagation() cannot stop a listener on the same node in the same phase
+// — so one Esc used to dismiss both the lightbox and the note modal.
+let siteNoteModalOpen = true;
+siteKeydown.push((ev) => {
+  if (ev.key === 'Escape' && !ev.immediateStopped) siteNoteModalOpen = false;
+});
+const imgsBeforeLayeredEsc = created.filter((el) => el.tagName === 'IMG').length;
+const layeredEsc = dispatch('Escape');
+check(
+  'Esc is consumed before the site\'s own document listener runs',
+  layeredEsc.immediateStopped && layeredEsc.defaultPrevented
+);
+check('Esc leaves the site note modal open under our lightbox', siteNoteModalOpen);
+// With our overlay closed there is nothing of ours to dismiss, so Esc must
+// reach the page and let it close its own note modal.
+const passThroughEsc = dispatch('Escape');
+check(
+  'Esc passes through to the site once our overlay is closed',
+  !passThroughEsc.immediateStopped && siteNoteModalOpen === false
+);
+press('e');
+check(
+  'the layered Esc really closed our lightbox (E reopens it)',
+  created.filter((el) => el.tagName === 'IMG').length === imgsBeforeLayeredEsc + 1
+);
+
+// ---- full-bleed note: stylesheet + one re-measure per card ----------------
+const fullBleedStyle = created.find((el) => el.id === 'rnk-note-fullbleed');
+check(
+  'the note page is restyled full-bleed by a stylesheet',
+  !!fullBleedStyle &&
+    /#noteContainer\{/.test(fullBleedStyle.textContent) &&
+    /height:100dvh!important/.test(fullBleedStyle.textContent) &&
+    /\.note-detail-mask:has\(#noteContainer\)/.test(fullBleedStyle.textContent)
+);
+check(
+  'the stylesheet is installed once, not per mutation',
+  created.filter((el) => el.id === 'rnk-note-fullbleed').length === 1
+);
+// This sandbox has no ResizeObserver, so attaching a card re-measures once;
+// a second pass over the same card must not touch the carousel again.
+selectors['#noteContainer, .note-container'] = { offsetWidth: 1280, offsetHeight: 714 };
+const updatesBefore = fakeSwiper.updateCalls;
+mutationHandler();
+check(
+  'an already-open note re-measures the carousel on attach',
+  fakeSwiper.updateCalls === updatesBefore + 1
+);
+mutationHandler();
+check(
+  'the same card is not re-measured on every mutation',
+  fakeSwiper.updateCalls === updatesBefore + 1
+);
+selectors['#noteContainer, .note-container'] = { offsetWidth: 760, offsetHeight: 700 };
+mutationHandler();
+check(
+  'a replaced note card is re-measured',
+  fakeSwiper.updateCalls === updatesBefore + 2
+);
+location.pathname = '/explore';
+mutationHandler();
+check(
+  'leaving the note page drops the card without re-measuring',
+  fakeSwiper.updateCalls === updatesBefore + 2
 );
 
 const fails = results.filter(([s]) => s === 'FAIL');
