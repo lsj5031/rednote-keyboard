@@ -23,6 +23,7 @@ function fixture(script = source) {
       this.children = [];
       this.isConnected = true;
       this.attrs = {};
+      this.classList = { contains: (c) => c === 'note-item' && this.tagName === 'SECTION' };
     }
     appendChild(el) { el.parentElement = this; this.children.push(el); return el; }
     replaceChildren() { this.children = []; }
@@ -95,6 +96,9 @@ function fixture(script = source) {
     event(type) { for (const fn of events[type] || []) fn({}); },
     mutate(target = body) {
       for (const o of observers) o.fn([{ type: 'attributes', target, addedNodes: [], removedNodes: [] }]);
+    },
+    mutateAdded(node) {
+      for (const o of observers) o.fn([{ type: 'childList', target: body, addedNodes: [node], removedNodes: [] }]);
     },
     tick() { intervals.forEach((fn) => fn()); },
     route(path) { location.pathname = path; location.href = location.origin + path; },
@@ -287,7 +291,7 @@ test('SPA, back, async rendering, hidden documents and non-home routes', () => {
   f.document.hidden = true; f.event('visibilitychange');
   assert.equal(f.badges().length, 0);
   f.document.hidden = false; f.event('visibilitychange'); f.settle();
-  f.add('async', 220, 10); f.mutate(); f.settle();
+  const asyncCard = f.add('async', 220, 10); f.mutateAdded(asyncCard); f.settle();
   assert.equal(f.badges().length, 2);
 });
 

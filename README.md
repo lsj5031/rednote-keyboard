@@ -79,8 +79,11 @@ Run the dependency-free checks from the repository root:
 node --check rednote-keyboard.user.js
 node tests/keymap-harness.mjs
 node tests/feed-harness.mjs
+node tests/perf-harness.mjs
 git diff --check
 ```
+
+Performance work (0.6.0) is gated by `tests/perf-harness.mjs`, which counts DOM operations (feed scans, rect/computed-style/hit-test calls) on a simulated 400-card feed — a proxy gate, not a browser profile. On that fixture, 100 unrelated page mutations went from 100 full feed scans (40,000 rect reads) to zero: the feed observer now relevance-filters records and watches only `href`/`class`/`style`, the idle poll scans at most once a second, and non-badge keys skip the scan entirely. Badge-opening keypresses still revalidate the exact snapshot before opening, so none of this weakens stale-key safety.
 
 The existing note harness covers responsive scrolling, layered `Esc`, the full-bleed stylesheet and its carousel re-measure, and lightbox/image regressions. It now models a sandbox DOM without `.swiper`, exposing the instance only through `unsafeWindow.document`. The feed harness exercises the real handler with a simulated DOM and `GM_openInTab`, including stale assignments, visibility, typing guards, exhaustion, SPA transitions and busy mutations.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RedNote Keyboard Friendly (小红书键盘增强)
 // @namespace    https://github.com/lsj5031/rednote-keyboard
-// @version      0.5.5
+// @version      0.6.0
 // @description  Automatic visible home-feed keys open notes in background tabs. Note-detail lightbox, image navigation, responsive text scrolling and keyboard actions.
 // @author       lsj5031
 // @homepageURL  https://github.com/lsj5031/rednote-keyboard
@@ -48,23 +48,59 @@
   // querySelector liked a comment instead of the note. Scope to the engage
   // bar's container first, then fall back to the first like button that isn't
   // inside a comment.
+  let likeCache = null; // { el, scoped, path } — positive hits only, revalidated per use
   const likeEl = () => {
+    const path = location.pathname;
+    if (likeCache && likeCache.path === path && likeCache.el.isConnected) {
+      const el = likeCache.el;
+      const ok = likeCache.scoped
+        ? inClassTree(el, 'interact-container')
+        : !inCommentTree(el);
+      if (ok) return el;
+      likeCache = null;
+    }
     const scoped = document.querySelector('.interact-container .like-wrapper');
-    if (scoped) return scoped;
-    return (
-      Array.from(document.querySelectorAll('.like-wrapper')).find(
-        (el) => !el.closest('[id^="comment-"], .comment-item, .comment-inner-container')
-      ) || null
-    );
+    if (scoped) {
+      likeCache = { el: scoped, scoped: true, path };
+      return scoped;
+    }
+    for (const el of document.querySelectorAll('.like-wrapper')) {
+      if (!el.closest('[id^="comment-"], .comment-item, .comment-inner-container')) {
+        likeCache = { el, scoped: false, path };
+        return el;
+      }
+    }
+    return null;
   };
   const collectEl = () => document.querySelector('.collect-wrapper');
   const chatEl = () => document.querySelector('.chat-wrapper');
   const commentBox = () => document.querySelector('#content-textarea');
   // offsetParent is null for position:fixed elements, so check client rects
   const visible = (el) => !!el && el.getClientRects().length > 0;
+  const hasClass = (el, cls) => !!el?.classList?.contains?.(cls);
+  const inClassTree = (el, cls) => {
+    for (let n = el; n; n = n.parentElement) if (hasClass(n, cls)) return true;
+    return false;
+  };
+  const inCommentTree = (el) => {
+    for (let n = el; n; n = n.parentElement) {
+      if (hasClass(n, 'comment-item') || hasClass(n, 'comment-inner-container') ||
+          (typeof n.id === 'string' && n.id.startsWith('comment-'))) return true;
+    }
+    return false;
+  };
   // Narrow layouts expand the text panel and scroll an ancestor instead.
   // Resolve on each keypress so resizing works without reloading the note.
+  let scrollTargetCache = null; // { panel, target, path }
   const noteScrollTarget = () => {
+    const path = location.pathname;
+    const c = scrollTargetCache;
+    if (c && c.path === path && c.panel.isConnected && c.target.isConnected &&
+        visible(c.panel) && c.target.scrollHeight > c.target.clientHeight &&
+        (c.target === document.scrollingElement ||
+          /^(auto|scroll|overlay)$/.test(getComputedStyle(c.target).overflowY))) {
+      return c.target;
+    }
     for (const panel of document.querySelectorAll('.note-container .note-scroller')) {
       if (!visible(panel)) continue;
       for (let el = panel; el; el = el.parentElement) {
@@ -73,45 +109,81 @@
           el.scrollHeight > el.clientHeight &&
           (/^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY) ||
             el === document.scrollingElement)
-        ) return el;
+        ) {
+          scrollTargetCache = { panel, target: el, path };
+          return el;
+        }
       }
     }
     return null;
   };
   const btnText = (b) => (b.textContent || '').trim();
-  const followBtn = () =>
-    Array.from(document.querySelectorAll('button.follow-button')).find(visible);
+  let followCache = null; // { el, path }
+  const followBtn = () => {
+    const path = location.pathname;
+    if (followCache && followCache.path === path && followCache.el.isConnected &&
+        hasClass(followCache.el, 'follow-button') && visible(followCache.el)) {
+      return followCache.el;
+    }
+    for (const el of document.querySelectorAll('button.follow-button')) {
+      if (visible(el)) {
+        followCache = { el, path };
+        return el;
+      }
+    }
+    return null;
+  };
   // The header renders two stacked copies of the search box at the same
   // coordinates; the DOM-first one is a transparent ghost (opacity 1e-05),
   // so querySelector-first focused an invisible input and `/` looked dead.
+  let searchCache = null; // { el, path } — only the opacity-passing hit, never the ghost fallback
   const searchInput = () => {
     const inputs = document.querySelectorAll('input.search-input');
-    for (const el of inputs) {
+    const passes = (el) => {
       const cs = getComputedStyle(el);
-      if (
-        cs.display !== 'none' &&
-        cs.visibility !== 'hidden' &&
-        parseFloat(cs.opacity) > 0.5
-      )
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.5;
+    };
+    if (searchCache && searchCache.path === location.pathname &&
+        searchCache.el.isConnected && inputs.includes(searchCache.el) &&
+        passes(searchCache.el)) {
+      return searchCache.el;
+    }
+    for (const el of inputs) {
+      if (passes(el)) {
+        searchCache = { el, path: location.pathname };
         return el;
+      }
     }
     return inputs[0] || null;
   };
-  const sendBtn = () =>
-    Array.from(document.querySelectorAll('button')).find(
-      (b) => (btnText(b) === 'Send' || btnText(b) === '发送') && visible(b)
-    );
+  const sendBtn = () => {
+    for (const b of document.querySelectorAll('button')) {
+      const t = btnText(b);
+      if ((t === 'Send' || t === '发送') && visible(b)) return b;
+    }
+    return null;
+  };
 
-  const slideCount = () => {
-    const sw = swiper();
+  let slideCountCache = null; // { slides, len, first, last, n }
+  const slideCount = (swArg) => {
+    const sw = swArg === undefined ? swiper() : swArg;
     if (!sw || !sw.slides.length) return 0;
+    const slides = sw.slides;
+    if (slideCountCache && slideCountCache.slides === slides &&
+        slideCountCache.len === slides.length &&
+        slideCountCache.first === slides[0] &&
+        slideCountCache.last === slides[slides.length - 1]) {
+      return slideCountCache.n;
+    }
     // Legacy Swiper clones ~loopedSlides copies at each end in loop mode;
     // Swiper >=9 doesn't clone at all. Dedupe by slide index to cover both.
-    const idx = sw.slides.map((s) => s.getAttribute('data-swiper-slide-index'));
-    return idx.some((v) => v !== null) ? new Set(idx).size : sw.slides.length;
+    const idx = slides.map((s) => s.getAttribute('data-swiper-slide-index'));
+    const n = idx.some((v) => v !== null) ? new Set(idx).size : slides.length;
+    slideCountCache = { slides, len: slides.length, first: slides[0], last: slides[slides.length - 1], n };
+    return n;
   };
-  const currentSlideEl = () => {
-    const sw = swiper();
+  const currentSlideEl = (swArg) => {
+    const sw = swArg === undefined ? swiper() : swArg;
     if (!sw) return null;
     // .swiper-slide-active is clone-correct in every Swiper version
     return (
@@ -193,6 +265,7 @@
   // the media column appears or changes size (viewport resize, stacked/window
   // mode switch, the desktop media rule above).
   let noteCard = null;
+  let noteSyncedPath = null;
   let noteSize = '';
   function remeasureNote() {
     const sw = swiper();
@@ -224,9 +297,18 @@
     : null;
 
   function syncNoteLayout() {
+    // Fast path: same route, and the card we already track is still in the
+    // document (or there is provably no card off note routes). React swapping
+    // the card disconnects it, which falls through to the fresh query below.
+    if (noteSyncedPath === location.pathname &&
+        ((noteCard && noteCard.isConnected && isNoteDetail()) ||
+          (!noteCard && !isNoteDetail()))) {
+      return;
+    }
     const card = isNoteDetail()
       ? document.querySelector('#noteContainer, .note-container')
       : null;
+    noteSyncedPath = location.pathname;
     if (card === noteCard) return;
     if (noteCard && noteResize) noteResize.unobserve(noteCard);
     if (noteMedia && noteMediaResize) noteMediaResize.unobserve(noteMedia);
@@ -254,25 +336,41 @@
   const feedResize = typeof ResizeObserver === 'function'
     ? new ResizeObserver(() => invalidateFeed()) : null;
 
+  const feedUrlCache = new WeakMap(); // anchor -> { href, url } (url null = reject)
   function feedCards() {
     if (!isHome() || document.hidden) return [];
     const result = [];
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const styleMemo = new Map(); // ancestor el -> computed style, this pass only
     for (const card of document.querySelectorAll('section.note-item')) {
       const r = card.getBoundingClientRect();
       const left = Math.max(0, r.left), top = Math.max(0, r.top);
-      const right = Math.min(window.innerWidth, r.right);
-      const bottom = Math.min(window.innerHeight, r.bottom);
+      const right = Math.min(vw, r.right);
+      const bottom = Math.min(vh, r.bottom);
       if (right - left < 28 || bottom - top < 28) continue;
       const anchor = card.querySelector('a.cover[href], a.title[href]');
       if (!anchor || !card.isConnected) continue;
-      let url;
-      try {
-        url = new URL(anchor.getAttribute('href'), location.href);
-      } catch (_) { continue; }
-      if (url.origin !== location.origin || !NOTE_DETAIL_RE.test(url.pathname)) continue;
+      let href;
+      try { href = anchor.getAttribute('href'); } catch (_) { continue; }
+      let cached = feedUrlCache.get(anchor);
+      if (!cached || cached.href !== href) {
+        let url = null;
+        try {
+          const u = new URL(href, location.href);
+          if (u.origin === location.origin && NOTE_DETAIL_RE.test(u.pathname)) url = u.href;
+        } catch (_) {}
+        cached = { href, url };
+        feedUrlCache.set(anchor, cached);
+      }
+      if (!cached.url) continue;
+      const url = cached.url;
       let hidden = false;
       for (let el = card; el; el = el.parentElement) {
-        const cs = getComputedStyle(el);
+        let cs = styleMemo.get(el);
+        if (!cs) {
+          cs = getComputedStyle(el);
+          styleMemo.set(el, cs);
+        }
         if (cs.display === 'none' || cs.visibility === 'hidden' ||
             cs.visibility === 'collapse' || Number(cs.opacity) < 0.1) {
           hidden = true;
@@ -286,7 +384,7 @@
       for (const y of [top + 4, (top + bottom - 28) / 2, bottom - 32]) {
         for (const x of [left + 4, (left + right - 28) / 2, right - 32]) {
           if (x < left || y < top || x + 28 > right || y + 28 > bottom) continue;
-          if ([[1, 1], [27, 1], [1, 27], [27, 27], [14, 14]].every(([dx, dy]) => {
+          if ([[14, 14], [1, 1], [27, 1], [1, 27], [27, 27]].every(([dx, dy]) => {
             const hit = document.elementFromPoint(x + dx, y + dy);
             return hit && card.contains(hit);
           })) {
@@ -297,7 +395,7 @@
         if (patch) break;
       }
       if (patch) result.push({
-        card, anchor, url: url.href, rect: [r.left, r.top, r.right, r.bottom],
+        card, anchor, url, rect: [r.left, r.top, r.right, r.bottom],
         patch,
       });
     }
@@ -313,6 +411,18 @@
     });
   }
 
+  // Settlement-only tolerance: sub-pixel jitter between the two settlement
+  // scans must not restart the 240ms cycle forever. The keydown guard keeps
+  // using exact sameFeed(), so a 1px discrepancy at press time still blocks.
+  function sameFeedTol(a, b) {
+    return a && b && a.length === b.length && a.every((v, i) => {
+      const w = b[i];
+      return v.card === w.card && v.anchor === w.anchor && v.url === w.url &&
+        v.rect.every((n, j) => Math.abs(n - w.rect[j]) <= 1) &&
+        v.patch.every((n, j) => Math.abs(n - w.patch[j]) <= 1);
+    });
+  }
+
   function clearFeed() {
     feedSnapshot = null;
     feedEntries = [];
@@ -322,18 +432,20 @@
   function invalidateFeed() {
     clearFeed();
     clearTimeout(feedTimer);
+    feedTimer = null;
+    const home = isHome();
     for (const card of feedObserved) {
-      if (!isHome() || !card.isConnected) {
+      if (!home || !card.isConnected) {
         feedResize?.unobserve(card);
         feedObserved.delete(card);
       }
     }
-    if (!isHome() || document.hidden) return;
+    if (!home || document.hidden) return;
     feedTimer = setTimeout(() => {
       const before = feedCards();
       feedTimer = setTimeout(() => {
         const after = feedCards();
-        if (!sameFeed(before, after)) {
+        if (!sameFeed(before, after) && !sameFeedTol(before, after)) {
           invalidateFeed();
           return;
         }
@@ -355,6 +467,13 @@
           feedLayer.appendChild(badge);
           return { ...entry, key: FEED_KEYS[i], badge };
         });
+        const exposed = new Set(after.map(({ card }) => card));
+        for (const card of feedObserved) {
+          if (!exposed.has(card)) {
+            feedResize?.unobserve(card);
+            feedObserved.delete(card);
+          }
+        }
         after.forEach(({ card }) => {
           if (!feedObserved.has(card)) {
             feedObserved.add(card);
@@ -371,6 +490,7 @@
         e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
         isEditable(e.target) || isEditable(document.activeElement) ||
         (e.composedPath && e.composedPath().some(isEditable))) return;
+    if (!FEED_KEYS.includes(e.key)) return;
     if (feedRoute !== location.href || !sameFeed(feedSnapshot, feedCards())) {
       invalidateFeed();
       return;
@@ -393,16 +513,45 @@
        [...record.addedNodes, ...record.removedNodes].length > 0 &&
        [...record.addedNodes, ...record.removedNodes].every((n) => n === feedLayer)));
   }
+  const isFeedCardEl = (n) =>
+    !!n && n.nodeType === 1 && n.tagName === 'SECTION' && hasClass(n, 'note-item');
+  const subtreeHasFeedCard = (n) =>
+    !!n && n.nodeType === 1 &&
+    (isFeedCardEl(n) || !!n.querySelector?.('section.note-item'));
+  function targetInFeedCard(el) {
+    for (let n = el; n; n = n.parentElement) {
+      if (isFeedCardEl(n)) return true;
+      if (n === document.body || n === document.documentElement) return false;
+    }
+    return false;
+  }
+  // Cheap relevance gate BEFORE any feedCards() scan: most batches on a busy
+  // feed are counters, video UI or text — none can change badge identity,
+  // geometry or exposure. Anything ambiguous is relevant; the exactness
+  // backstops are the 1s poll below and the keydown revalidation, so a
+  // missed cosmetic change can at worst delay fresh badges, never open a
+  // stale note.
+  function feedMutationRelevant(record) {
+    if (record.type === 'childList') {
+      if (targetInFeedCard(record.target)) return true;
+      for (const n of record.addedNodes || []) if (subtreeHasFeedCard(n)) return true;
+      for (const n of record.removedNodes || []) if (subtreeHasFeedCard(n)) return true;
+      return false;
+    }
+    if (record.type === 'attributes') return targetInFeedCard(record.target);
+    return true; // unknown record shapes stay relevant (conservative)
+  }
   new MutationObserver((records) => {
     if (records.every(ownFeedMutation)) return;
-    // Busy counters, video UI, and unrelated text updates must not starve
-    // hints. Mutation batches only invalidate an existing mapping if its
+    if (!records.some(feedMutationRelevant)) return;
+    // Mutation batches only invalidate an existing mapping if its
     // identity/geometry/exposure changed. Pending settlement is not restarted.
     if (feedSnapshot && sameFeed(feedSnapshot, feedCards())) return;
     if (!feedSnapshot && feedTimer !== null) return;
     invalidateFeed();
   }).observe(document.body, {
-    childList: true, subtree: true, attributes: true, characterData: true,
+    childList: true, subtree: true, attributes: true,
+    attributeFilter: ['href', 'class', 'style'],
   });
   window.addEventListener('scroll', invalidateFeed, true);
   window.addEventListener('resize', invalidateFeed);
@@ -411,10 +560,20 @@
   document.addEventListener('visibilitychange', invalidateFeed);
   // pushState emits no event; also catch CSS-only layout/occlusion changes.
   // Keypress independently revalidates the entire mapping, even between polls.
+  let feedPollTick = 0;
   setInterval(() => {
     const changedRoute = feedRoute !== location.href;
     feedRoute = location.href;
-    if (changedRoute || (feedSnapshot && !sameFeed(feedSnapshot, feedCards()))) invalidateFeed();
+    if (changedRoute) {
+      invalidateFeed();
+      return;
+    }
+    // CSS-only occlusion changes missed by the mutation filter surface here
+    // (and at keydown revalidation). 1/s is plenty for a backstop; the
+    // 250ms route check above stays at full rate for SPA transitions.
+    if (feedSnapshot && ++feedPollTick % 4 === 0 && !sameFeed(feedSnapshot, feedCards())) {
+      invalidateFeed();
+    }
   }, 250);
   invalidateFeed();
 
@@ -468,13 +627,13 @@
     if (!sw) return;
     if (dir > 0) sw.slideNext();
     else sw.slidePrev();
-    toast(`${sw.realIndex + 1}/${slideCount()}`);
+    toast(`${sw.realIndex + 1}/${slideCount(sw)}`);
   }
-  function gotoSlide(n) {
-    const sw = swiper();
+  function gotoSlide(n, swArg) {
+    const sw = swArg === undefined ? swiper() : swArg;
     if (!sw) return;
     sw.slideToLoop ? sw.slideToLoop(n - 1) : sw.slideTo(n - 1);
-    toast(`${n}/${slideCount()}`);
+    toast(`${n}/${slideCount(sw)}`);
   }
 
   /* ------------------------------------------------------------------ *
@@ -564,19 +723,22 @@
 
   // Clone-correct index of a slide: data-swiper-slide-index wins (valid on
   // looped clones in every Swiper version), else the instance's real index.
-  function activeImageIndex(slide) {
+  function activeImageIndex(slide, swArg) {
     const attr = slide && slide.getAttribute('data-swiper-slide-index');
     if (attr) return +attr;
-    const sw = swiper();
+    const sw = swArg === undefined ? swiper() : swArg;
     if (!sw) return 0;
     return sw.realIndex != null ? sw.realIndex : sw.activeIndex || 0;
   }
 
-  function applyTransform() {
+  function applyTransform(swArg) {
     if (!lb || !lb.media) return; // media can be absent while a slide resolves
     lb.media.style.transform = `translate(${lbPan.x}px, ${lbPan.y}px) scale(${lbZoom})`;
-    lb.zoomLabel.textContent = `${Math.round(lbZoom * 100)}%`;
-    lb.counter.textContent = `${swiper() ? swiper().realIndex + 1 : 1}/${slideCount()}`;
+    const zt = `${Math.round(lbZoom * 100)}%`;
+    if (lb.zoomLabel.textContent !== zt) lb.zoomLabel.textContent = zt;
+    const sw = swArg === undefined ? swiper() : swArg;
+    const ct = `${sw ? sw.realIndex + 1 : 1}/${slideCount(sw)}`;
+    if (lb.counter.textContent !== ct) lb.counter.textContent = ct;
   }
 
   // Spinner: on whenever the lightbox has no ready media — while the slide's
@@ -612,10 +774,19 @@
       lbPan = { x: 0, y: 0 };
       return;
     }
-    const vw = lb.view.offsetWidth;
-    const vh = lb.view.offsetHeight;
-    const iw = lb.media.offsetWidth || vw;
-    const ih = lb.media.offsetHeight || vh;
+    if (lb._vw == null) {
+      lb._vw = lb.view.offsetWidth;
+      lb._vh = lb.view.offsetHeight;
+    }
+    if (lb._mwFor !== lb.media) {
+      lb._mw = lb.media.offsetWidth || 0;
+      lb._mh = lb.media.offsetHeight || 0;
+      lb._mwFor = lb.media;
+    }
+    const vw = lb._vw;
+    const vh = lb._vh;
+    const iw = lb._mw || vw;
+    const ih = lb._mh || vh;
     const maxX = Math.max(0, (iw * lbZoom - vw) / 2);
     const maxY = Math.max(0, (ih * lbZoom - vh) / 2);
     lbPan.x = Math.max(-maxX, Math.min(maxX, lbPan.x));
@@ -641,14 +812,15 @@
   function lbWheel(e) {
     e.preventDefault();
     lbWheelAcc += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaY;
-    while (Math.abs(lbWheelAcc) >= 100) {
-      const dir = lbWheelAcc > 0 ? 1 : -1;
-      if (e.ctrlKey || e.metaKey) lbZoomBy(-dir * 0.2); // scroll down = zoom out
-      else {
-        moveSlide(dir);
-        syncLightbox();
-      }
-      lbWheelAcc -= dir * 100;
+    const steps = Math.trunc(lbWheelAcc / 100);
+    if (!steps) return;
+    lbWheelAcc -= steps * 100;
+    const dir = Math.sign(steps);
+    if (e.ctrlKey || e.metaKey) {
+      lbZoomBy(-dir * 0.2 * Math.abs(steps)); // scroll down = zoom out
+    } else {
+      for (let i = 0; i < Math.abs(steps); i++) moveSlide(dir);
+      syncLightbox();
     }
   }
 
@@ -657,9 +829,10 @@
     if (lb) return closeLightbox();
 
     // Pause the page's own players so audio doesn't double up; resume on close.
-    const pausedVideos = Array.from(document.querySelectorAll('.swiper video')).filter(
-      (v) => !v.paused
-    );
+    const pausedVideos = [];
+    for (const v of document.querySelectorAll('.swiper video')) {
+      if (!v.paused) pausedVideos.push(v);
+    }
     pausedVideos.forEach((v) => v.pause());
 
     const ov = document.createElement('div');
@@ -678,6 +851,7 @@
       lbDragMoved = false;
       lbDragStart = { x: e.clientX, y: e.clientY, px: lbPan.x, py: lbPan.y };
       ov.style.cursor = 'grabbing';
+      if (lb && lb.media) lb.media.style.transition = 'none';
     });
     ov.addEventListener('click', (e) => {
       if (e.target !== ov) return; // buttons/media handle their own clicks
@@ -776,7 +950,8 @@
 
   function syncLightbox() {
     if (!lb) return;
-    const slide = currentSlideEl();
+    const sw = swiper();
+    const slide = currentSlideEl(sw);
     const video = slide ? slide.querySelector('video') : null;
     const srcImg = slide ? slide.querySelector('img') : null;
     if (lb.media) {
@@ -789,7 +964,7 @@
     // quality URL from the note state instead (verified live: the first
     // slide carries …!nd_prv_… at open and upgrades to …!nd_dft_… after).
     const slideUrl = mediaUrl(srcImg);
-    const st = stateImage(activeImageIndex(slide));
+    const st = stateImage(activeImageIndex(slide, sw));
     const resolved = st && st.url && slideUrl && PREVIEW_URL_RE.test(slideUrl) ? st.url : slideUrl;
     const usedState = resolved !== slideUrl;
 
@@ -844,6 +1019,7 @@
       img.addEventListener('load', () => {
         img.removeAttribute('width');
         img.removeAttribute('height');
+        if (lb) lb._mwFor = null; // intrinsic size replaces the reserved box
         lbSpinner(false, img);
       });
       let triedSlideCopy = false;
@@ -867,7 +1043,7 @@
     }
     lbZoom = 1;
     lbPan = { x: 0, y: 0 };
-    applyTransform();
+    applyTransform(sw);
   }
 
   function closeLightbox() {
@@ -926,14 +1102,20 @@
     const dx = e.clientX - lbDragStart.x;
     const dy = e.clientY - lbDragStart.y;
     if (Math.abs(dx) > 2 || Math.abs(dy) > 2) lbDragMoved = true;
+    const px = lbPan.x, py = lbPan.y;
     lbPan.x = lbDragStart.px + dx;
     lbPan.y = lbDragStart.py + dy;
     clampPan();
+    if (lbPan.x === px && lbPan.y === py) return; // clamped to a no-op: skip the write
     applyTransform();
   });
   window.addEventListener('pointerup', () => {
+    if (lbDragging && lb && lb.media) lb.media.style.transition = 'transform .15s ease';
     lbDragging = false;
     if (lb) lb.ov.style.cursor = 'default';
+  });
+  window.addEventListener('resize', () => {
+    if (lb) { lb._vw = null; lb._vh = null; }
   });
 
   /* ------------------------------------------------------------------ *
@@ -1002,10 +1184,12 @@
   const GOT_IT_LABELS = ['Got it', '知道了', '我知道了'];
   function dismissAlerts() {
     if (!isNoteDetail()) return; // only touch the page on note detail
-    const gotIt = Array.from(document.querySelectorAll('button')).find(
-      (b) => GOT_IT_LABELS.includes(btnText(b)) && visible(b)
-    );
-    if (gotIt) gotIt.click();
+    for (const b of document.querySelectorAll('button')) {
+      if (GOT_IT_LABELS.includes(btnText(b)) && visible(b)) {
+        b.click();
+        return;
+      }
+    }
   }
   // The observer fires on every mutation and scanning all buttons adds up on
   // a busy page — run at most twice a second.
@@ -1072,14 +1256,19 @@
           '[role="textbox"], video, audio, [role="slider"]'
         ))) return;
 
-        // Never page the background feed behind an overlay.
+        // Never page the background feed behind an overlay. Our own overlays
+        // decide immediately — no dialog scan needed while one is up.
+        if (lb || helpVisible) {
+          consume(e);
+          return;
+        }
         const dialogs = Array.from(document.querySelectorAll(
           'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]'
         )).filter((el) => visible(el) && getComputedStyle(el).visibility !== 'hidden');
-        if (lb || helpVisible || dialogs.length) {
+        if (dialogs.length) {
           // Keep native actions within unrelated dialogs, but not native
           // page scrolling when focus is left on the underlying page.
-          if (!lb && !helpVisible && dialogs.some((dialog) =>
+          if (dialogs.some((dialog) =>
             controls.some((el) => el?.closest?.('button') &&
               dialog.contains(el)))) return;
           consume(e);
@@ -1187,8 +1376,9 @@
           case 'G': {
             handled();
             lbPendingG = 0;
-            const total = slideCount();
-            if (total) gotoSlide(total);
+            const sw = swiper();
+            const total = slideCount(sw);
+            if (total) gotoSlide(total, sw);
             syncLightbox();
             break;
           }
@@ -1313,13 +1503,15 @@
           handled();
           click(followBtn(), '👤 关注 / 取消');
           break;
-        case '/':
+        case '/': {
           handled();
-          if (searchInput()) {
-            searchInput().focus();
+          const input = searchInput();
+          if (input) {
+            input.focus();
             toast('🔍 搜索');
           }
           break;
+        }
         case '?':
           handled();
           toggleHelp();
